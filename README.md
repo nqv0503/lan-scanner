@@ -1,100 +1,92 @@
 # 🔍 LAN Scanner
 
-Công cụ dòng lệnh viết bằng Python để **phát hiện thiết bị trong mạng LAN**, đoán hãng sản xuất từ địa chỉ MAC và **quét các cổng dịch vụ TCP** đang mở.
+Công cụ Python **phát hiện các thiết bị trong mạng LAN** bằng ARP scan và **quét các cổng dịch vụ TCP** đang mở trên từng thiết bị.
 
-*A Python command-line tool that discovers devices on a local network (ARP scan / ping sweep), identifies vendors by MAC OUI, and scans common TCP ports.*
+*A Python tool that discovers devices on the local network with an ARP scan (Scapy) and checks common TCP ports on each device using a thread pool.*
 
 > ⚠️ Chỉ dùng trên mạng của chính bạn hoặc mạng bạn được phép kiểm tra.
 
 ## Tính năng
-- Tự nhận dải mạng của máy đang chạy (ví dụ `192.168.0.0/24`)
-- Phát hiện thiết bị bằng 2 phương pháp:
-  - **ARP scan** bằng Scapy: gửi gói ARP broadcast, nhanh và chính xác (cần Npcap và quyền Administrator)
-  - **Ping sweep đa luồng + đọc bảng ARP** của hệ điều hành: phương án dự phòng, không cần cài thêm
-- Nhận diện hãng sản xuất qua **OUI** (3 byte đầu của MAC). Phát hiện **MAC ngẫu nhiên** mà điện thoại dùng để bảo vệ riêng tư
-- Tra tên máy bằng reverse DNS
-- Quét 16 cổng phổ biến (SSH, HTTP/HTTPS, SMB, RDP, RTSP...) bằng TCP connect, chạy song song
-- Xuất kết quả ra JSON
+- Tự nhận dải mạng /24 của máy đang chạy
+- **ARP scan** bằng Scapy: gửi một gói ARP broadcast tới cả dải, nhận về **IP và MAC** của mọi thiết bị trong khoảng 2 giây
+- Phát hiện được cả thiết bị **chặn ping** (ví dụ điện thoại), vì thiết bị nào dùng mạng cũng phải trả lời ARP
+- **Quét 7 cổng phổ biến** (SSH, DNS, HTTP, HTTPS, SMB, RTSP camera, RDP) bằng TCP connect
+- Quét cổng **song song** cho nhiều thiết bị cùng lúc bằng `ThreadPoolExecutor`
 
-## Cài đặt
+## Yêu cầu
+- Python 3.10 trở lên
+- [Npcap](https://npcap.com) trên Windows (khi cài, tích *WinPcap API-compatible mode*)
+- Chạy terminal bằng **quyền Administrator**, vì Scapy cần gửi gói tin thô
+
+## Cài đặt và chạy
 ```powershell
 git clone https://github.com/nqv0503/lan-scanner.git
 cd lan-scanner
 pip install -r requirements.txt
-```
-Muốn dùng ARP scan trên Windows thì cài thêm [Npcap](https://npcap.com) (tích *WinPcap API-compatible mode*), rồi chạy terminal bằng **Run as Administrator**.
-
-Để tra được hãng của mọi thiết bị, tải bảng OUI đầy đủ của IEEE tại [oui.txt](https://standards-oui.ieee.org/oui/oui.txt) và đặt cạnh `scanner.py`.
-
-## Cách dùng
-```powershell
-python scanner.py                     # quét thiết bị
-python scanner.py -p                  # quét thêm cổng
-python scanner.py -p -o ketqua.json   # lưu ra JSON
-python scanner.py -n 192.168.1.0/24   # chỉ định dải mạng
-python scanner.py -m ping             # chỉ dùng ping sweep
+python scanner.py
 ```
 
-## Kết quả mẫu
-*Dữ liệu minh họa, đã thay địa chỉ thật.*
+## Kết quả chạy thật
+*MAC đã được che bớt.*
 ```
-[*] IP của bạn: 192.168.0.103  |  Mạng sẽ quét: 192.168.0.0/24
-[*] Phương pháp: ARP (Scapy). Đang tra tên máy và quét cổng...
+Quét mạng 192.168.0.0/24
 
-IP              MAC                 Hãng                        Tên máy
-------------------------------------------------------------------------------------------
-192.168.0.1     84:16:F9:XX:XX:XX   TP-Link
-                └─ Cổng mở: 53/DNS, 80/HTTP
-192.168.0.100   3A:XX:XX:XX:XX:XX   MAC ngẫu nhiên (đ.thoại?)
-192.168.0.103   (máy của bạn)       -                           LAPTOP-XXXX
-                └─ Cổng mở: 135/MS-RPC, 139/NetBIOS, 445/SMB
-
-[+] Tìm thấy 3 thiết bị.
+IP              MAC                 Cổng mở
+192.168.0.1     84:16:f9:XX:XX:XX   22/SSH, 80/HTTP
+192.168.0.102   6c:2f:80:XX:XX:XX   80/HTTP, 445/SMB
 ```
 
 ## Cách hoạt động
 ```
-          ┌──────────────────────┐
-          │ Lấy IP máy + dải /24 │  socket UDP "connect" (không gửi gói) + ipaddress
-          └──────────┬───────────┘
-                     ▼
-     ┌────── Có Npcap + quyền Admin? ──────┐
-     │ Có                                  │ Không
-     ▼                                     ▼
- ARP broadcast (Scapy)              Ping 254 host song song
- "Who has 192.168.0.x?"             rồi đọc bảng ARP (`arp -a`)
-     └──────────────┬──────────────────────┘
-                    ▼
-     Tra OUI → hãng · Reverse DNS → tên máy
-                    ▼
-     TCP connect tới các cổng phổ biến (đa luồng)
+lay_mang()        Mở socket UDP "connect" tới 8.8.8.8 (không gửi gói nào) để biết IP của máy
+                  → tính ra dải mạng /24
+        │
+        ▼
+quet_thiet_bi()   Ether(dst=ff:ff:ff:ff:ff:ff) / ARP(pdst=dải mạng)
+                  "Who has 192.168.0.x?" → nhận các ARP reply → danh sách (IP, MAC)
+        │
+        ▼
+quet_cong()       Với mỗi thiết bị: thử bắt tay TCP tới 7 cổng (timeout 0.5s)
+                  chạy song song 20 thiết bị một lúc
+        │
+        ▼
+main()            In bảng IP | MAC | Cổng mở
 ```
 
-| Khái niệm mạng | Vị trí trong code |
+| Khái niệm mạng | Hàm |
 |---|---|
-| Subnet /24, địa chỉ mạng và broadcast | `guess_network()` |
-| ARP request/reply (lớp 2) | `arp_scan_scapy()` |
-| ICMP Echo (ping) | `ping()` |
-| ARP cache của hệ điều hành | `read_arp_table()` |
-| MAC, OUI, bit locally-administered | `lookup_vendor()` |
-| Bắt tay 3 bước TCP | `is_port_open()` |
-| Reverse DNS (PTR) | `get_hostname()` |
+| Subnet /24, địa chỉ mạng | `lay_mang()` |
+| ARP request/reply, broadcast lớp 2 | `quet_thiet_bi()` |
+| Bắt tay 3 bước TCP (SYN → SYN-ACK → ACK) | `quet_cong()` |
+| Đa luồng | `ThreadPoolExecutor` trong `main()` |
+
+## Quá trình phát triển
+Dự án được viết qua từng bước nhỏ, mỗi bước giải quyết một hạn chế của bước trước:
+
+| Bước | Cách làm | Kết quả đo được |
+|---|---|---|
+| 1 | `ping` lần lượt 254 địa chỉ | Khoảng **1–2 phút** |
+| 2 | `ping` song song 100 luồng | **1,3 giây**, nhưng bỏ sót máy chặn ping |
+| 3 | Đọc bảng `arp -a` của Windows | Lấy được MAC, nhưng chỉ thấy máy đã từng liên lạc |
+| 4 | **ARP scan bằng Scapy** | Khoảng 2 giây, thấy cả điện thoại chặn ping |
+| 5 | Thêm quét cổng TCP | Biết thiết bị đang chạy dịch vụ gì |
 
 ## Những điều rút ra khi khảo sát mạng thật
-- **ARP chỉ hoạt động trong cùng subnet.** Với mạng có 2 router lồng nhau (double NAT), thiết bị ở subnet bên ngoài không xuất hiện trong ARP scan, dù vẫn ping được qua gateway.
-- **TTL cho biết số router đã đi qua.** Gói ping trả về với TTL = 63 nghĩa là thiết bị gửi đi với TTL 64 (thường là Linux) và gói đã qua 1 router.
-- **Các cổng khác nhau của cùng một router** thường có MAC liên tiếp (ví dụ `...:26` và `...:27`), giúp nhận ra thiết bị đó ở cả 2 subnet.
-- **Điện thoại hiện đại dùng MAC ngẫu nhiên** (bit thứ 2 của byte đầu = 1), nên không tra được hãng qua OUI.
+- **Ping không đáng tin để tìm thiết bị.** Trên cùng một mạng, ping chỉ thấy 2 thiết bị, còn ARP scan thấy 4. Hai thiết bị bị sót là điện thoại có tường lửa bỏ qua ICMP.
+- **MAC ngẫu nhiên:** điện thoại hiện đại đổi MAC để bảo vệ riêng tư. Nhận biết bằng ký tự thứ 2 của MAC là `2`, `6`, `A` hoặc `E`.
+- **ARP chỉ hoạt động trong cùng subnet.** Mạng nhà có 2 router lồng nhau (double NAT) thì phải quét từng mạng riêng.
+- **Kết quả quét cổng có thể dao động** giữa các lần chạy: router gia đình trả lời chậm khi nhận nhiều kết nối cùng lúc, quá thời gian chờ là bị tính như cổng đóng.
 
 ## Kiểm chứng bằng Wireshark
-- Filter `arp`: thấy các gói *"Who has 192.168.0.x? Tell 192.168.0.103"* do ARP scan sinh ra.
-- Filter `tcp.flags.syn==1`: thấy gói SYN gửi tới từng cổng. Cổng mở trả **SYN-ACK**, cổng đóng trả **RST**.
+- Filter `arp`: thấy các gói *"Who has 192.168.0.x? Tell ..."* do `quet_thiet_bi()` gửi ra.
+- Filter `tcp.flags.syn==1`: thấy các gói SYN do `quet_cong()` gửi tới từng cổng. Cổng mở trả **SYN-ACK**, cổng đóng trả **RST**.
 
 ## Hướng phát triển
-- [ ] Cảnh báo khi có thiết bị lạ vào mạng (so với danh sách đã biết)
-- [ ] Giao diện web bằng Flask
-- [ ] SYN scan (half-open) bằng Scapy và so sánh với TCP connect
-- [ ] Banner grabbing để nhận diện phiên bản dịch vụ
+- [ ] Tra hãng sản xuất từ MAC (bảng OUI của IEEE)
+- [ ] Cho chọn dải mạng và danh sách cổng bằng tham số dòng lệnh (`argparse`)
+- [ ] Xuất kết quả ra file JSON/CSV
+- [ ] Cảnh báo khi có thiết bị lạ vào mạng
+- [ ] Tăng thời gian chờ và quét lại để giảm sai lệch
 
 ## Tác giả
 **Nguyễn Quốc Việt** — Sinh viên Kỹ thuật Điện tử - Viễn thông, ĐH Khoa học Tự nhiên, ĐHQG-HCM · [GitHub](https://github.com/nqv0503)
